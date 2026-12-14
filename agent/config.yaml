@@ -1,0 +1,26 @@
+# CI triage agent settings. Read on every run: change a value here and push to main.
+
+mode: pr                  # off = disabled (kill switch) | report = report only | pr = may open a draft fix PR
+model: gemini-3.7-flash   # any Gemini model with function calling; override with the GEMINI_MODEL variable
+
+# What the agent may fix (enforced in code, not only in the prompt)
+fix_allowed_paths: ["src/"]
+fix_categories: [C01, C02, C04]     # build error, real test failure, lint
+max_fix_changed_lines: 40           # "smallest change" guard
+branch_prefix: "ci-triage/"
+
+# Reruns (used to confirm a suspected flaky failure)
+allow_rerun: true                   # only ever on attempt 1, never for excluded jobs
+exclude_jobs: ["deploy*", "release*", "publish*"]
+
+# Limits
+max_tool_calls: 15
+max_file_bytes: 200000              # larger files are not read, so never fixed
+history:
+  max_runs: 15                      # past runs checked for flaky detection
+  days: 14
+logs:
+  lines_before_first_error: 80
+  lines_after_first_error: 40
+  tail_lines: 30
+  max_chars: 60000

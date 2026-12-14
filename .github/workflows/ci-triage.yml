@@ -1,0 +1,93 @@
+# Starts the AI triage agent whenever the "CI" workflow fails.
+# workflow_run always uses the version of this file and of agent/ on the default branch,
+# so a pull request cannot change the agent that reviews it.
+name: CI Triage
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+
+permissions:
+  contents: write         # create the ci-triage/* branch for a draft fix PR
+  pull-requests: write    # open the draft PR and post the report comment
+  actions: write          # read run history and artifacts; rerun failed jobs once
+
+concurrency:
+  group: ci-triage-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+  cancel-in-progress: false
+
+jobs:
+  triage:
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the agent (default branch, trusted)
+        uses: actions/checkout@v4
+        with:
+          path: trusted
+          sparse-checkout: agent
+          persist-credentials: false
+
+      - name: Check out the failing commit (read with git only, never executed)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.event.workflow_run.head_repository.full_name }}
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          path: repo
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install agent dependencies
+        run: pip install -r trusted/agent/requirements.txt
+
+      - name: Download failed logs and test results
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          gh run view "$RUN_ID" --repo "$REPO" --attempt "$ATTEMPT" --log-failed > "$RUNNER_TEMP/ci.log" || true
+          gh run download "$RUN_ID" --repo "$REPO" --name "junit-attempt-$ATTEMPT" --dir "$RUNNER_TEMP/test-reports" || true
+
+      - name: Run the triage agent
+        working-directory: repo
+        env:
+          # Event values are passed through env, never inlined in the script (prevents injection
+          # through branch names).
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          GITHUB_TOKEN: ${{ github.token }}
+          TRIAGE_DRY_RUN: ${{ vars.TRIAGE_DRY_RUN }}
+          TRIAGE_REPOSITORY: ${{ github.repository }}
+          TRIAGE_HEAD_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name }}
+          TRIAGE_RUN_ID: ${{ github.event.workflow_run.id }}
+          TRIAGE_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          TRIAGE_RUN_URL: ${{ github.event.workflow_run.html_url }}
+          TRIAGE_WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
+          TRIAGE_WORKFLOW_PATH: ${{ github.event.workflow_run.path }}
+          TRIAGE_EVENT: ${{ github.event.workflow_run.event }}
+          TRIAGE_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          TRIAGE_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          TRIAGE_PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+          TRIAGE_BASE_BRANCH: ${{ github.event.workflow_run.pull_requests[0].base.ref }}
+          TRIAGE_BASE_SHA: ${{ github.event.workflow_run.pull_requests[0].base.sha }}
+        run: |
+          python "$GITHUB_WORKSPACE/trusted/agent/main.py" \
+            --log "$RUNNER_TEMP/ci.log" \
+            --reports "$RUNNER_TEMP/test-reports" \
+            --out "$RUNNER_TEMP/triage-out"
+
+      - name: Keep the report and audit log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: triage-${{ github.event.workflow_run.id }}-attempt-${{ github.event.workflow_run.run_attempt }}
+          path: ${{ runner.temp }}/triage-out
+          retention-days: 30

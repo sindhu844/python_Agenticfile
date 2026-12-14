@@ -1,0 +1,42 @@
+# The application's normal CI. When it fails, ci-triage.yml starts the AI agent.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check src tests
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+      - name: Run tests
+        env:
+          FLAKY_DEMO: ${{ vars.FLAKY_DEMO }}
+        run: pytest -v --junitxml=reports/junit.xml
+      # The agent reads these test results. One artifact per attempt, so reruns keep history.
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-attempt-${{ github.run_attempt }}
+          path: reports/junit.xml
+          retention-days: 14
